@@ -351,8 +351,9 @@ namespace TaskbarSnow
         public bool ShowFrost;
         public int ZoneMode;      // 0 = Только панель задач, 1 = Панель задач + чуть выше
         public int Intensity;     // 0 = Лёгкий, 1 = Средний, 2 = Снегопад
-        public int GarlandMode;   // 0 = Выключена, 1 = На панели задач, 2 = Сверху экрана, 3 = Рамка по краям экрана
-        public int GarlandStyle;  // 0 = Тёплая золотая, 1 = Разноцветная
+        public int GarlandMode;      // 0 = Выключена, 1 = На панели задач, 2 = Сверху экрана, 3 = Рамка по краям экрана
+        public int GarlandStyle;     // 0 = Тёплая золотая, 1 = Разноцветная
+        public int GarlandAnimation; // 0 = Плавное переливание, 1 = Мигание (через одну), 2 = Бегущие огни, 3 = Искрящееся мерцание, 4 = Постоянный свет
 
         private readonly string filePath;
 
@@ -365,6 +366,7 @@ namespace TaskbarSnow
             Intensity = 1;
             GarlandMode = 1;
             GarlandStyle = 0;
+            GarlandAnimation = 1;
         }
 
         public static AppSettings Load(string path)
@@ -443,6 +445,14 @@ namespace TaskbarSnow
                             settings.GarlandStyle = n;
                         }
                     }
+                    else if (key == "GarlandAnimation")
+                    {
+                        int n;
+                        if (int.TryParse(val, out n) && n >= 0 && n <= 4)
+                        {
+                            settings.GarlandAnimation = n;
+                        }
+                    }
                 }
             }
             catch
@@ -463,6 +473,7 @@ namespace TaskbarSnow
                 sb.AppendLine("Intensity=" + Intensity.ToString());
                 sb.AppendLine("GarlandMode=" + GarlandMode.ToString());
                 sb.AppendLine("GarlandStyle=" + GarlandStyle.ToString());
+                sb.AppendLine("GarlandAnimation=" + GarlandAnimation.ToString());
                 File.WriteAllText(filePath, sb.ToString(), Encoding.UTF8);
             }
             catch
@@ -1279,7 +1290,7 @@ namespace TaskbarSnow
             else { r = 224; g = 118; b = 255; }
         }
 
-        public void DrawOnto(int[] targetPixels, int targetWidth, int targetHeight, double elapsed)
+        public void DrawOnto(int[] targetPixels, int targetWidth, int targetHeight, double elapsed, int animationMode)
         {
             if (targetPixels == null || targetWidth != width || targetHeight != height || haloMask == null || coreMask == null)
             {
@@ -1292,26 +1303,74 @@ namespace TaskbarSnow
                 targetPixels[dot.Index] = PixelUtil.BlendPixelOver(targetPixels[dot.Index], dot.PremulPixel);
             }
 
-            double haloPeak = compact ? 0.44 : 0.54;
-            double corePeak = 0.94;
+            double haloPeak = compact ? 0.46 : 0.56;
 
             for (int i = 0; i < bulbs.Count; i++)
             {
                 Bulb b = bulbs[i];
-                double wave = 0.5 + 0.5 * Math.Sin(elapsed * b.Speed + b.Phase);
-                double glow = 0.58 + 0.42 * wave;
+                double glow;
 
-                DrawMaskedGlow(targetPixels, haloMask, b.X, b.Y, b.R, b.G, b.B, haloPeak * glow);
-                DrawMaskedGlow(targetPixels, coreMask, b.X, b.Y, b.CoreR, b.CoreG, b.CoreB, corePeak * glow);
-
-                int sx = (int)Math.Round(b.X);
-                int sy = (int)Math.Round(b.Y);
-                if (sx >= 0 && sx < width && sy >= 0 && sy < height)
+                if (animationMode == 1)
                 {
-                    int specA = (int)Math.Round(215.0 * glow);
-                    int spec = PixelUtil.PackPremultiplied(specA, 255, 252, 242);
-                    int idx = sy * width + sx;
-                    targetPixels[idx] = PixelUtil.BlendPixelOver(targetPixels[idx], spec);
+                    // Мигание (через одну): чередование чётных и нечётных лампочек с быстрым розжигом и затуханием
+                    double s = Math.Sin(elapsed * 4.8 + ((i & 1) == 0 ? 0.0 : Math.PI));
+                    glow = 0.08 + 0.92 * PixelUtil.SmoothStep(-0.28, 0.28, s);
+                }
+                else if (animationMode == 2)
+                {
+                    // Бегущие огни волной по 4 лампочки
+                    double d = (elapsed * 4.5 - i) % 4.0;
+                    if (d < 0.0) d += 4.0;
+                    double active = (d < 0.35)
+                        ? PixelUtil.SmoothStep(0.0, 0.35, d)
+                        : (1.0 - PixelUtil.SmoothStep(0.35, 1.9, d));
+                    glow = 0.10 + 0.90 * active;
+                }
+                else if (animationMode == 3)
+                {
+                    // Искрящееся мерцание отдельными вспышками
+                    double p = Math.Sin(elapsed * (b.Speed * 2.3) + b.Phase * 2.1)
+                        * Math.Sin(elapsed * (b.Speed * 1.17) + b.Phase * 0.7);
+                    glow = 0.22 + 0.78 * PixelUtil.SmoothStep(0.35, 0.85, p);
+                }
+                else if (animationMode == 4)
+                {
+                    // Постоянный свет
+                    glow = 0.95;
+                }
+                else
+                {
+                    // 0 = Плавное переливание
+                    glow = 0.55 + 0.45 * (0.5 + 0.5 * Math.Sin(elapsed * b.Speed + b.Phase));
+                }
+
+                double litFactor = Math.Max(0.0, (glow - 0.10) / 0.90);
+                if (litFactor > 1.0) litFactor = 1.0;
+
+                double haloAlpha = haloPeak * litFactor * litFactor;
+                if (haloAlpha > 0.01)
+                {
+                    DrawMaskedGlow(targetPixels, haloMask, b.X, b.Y, b.R, b.G, b.B, haloAlpha);
+                }
+
+                double dimScale = 0.45 + 0.55 * litFactor;
+                byte br = (byte)Math.Min(255, (int)Math.Round((b.R + (b.CoreR - b.R) * litFactor) * dimScale));
+                byte bg = (byte)Math.Min(255, (int)Math.Round((b.G + (b.CoreG - b.G) * litFactor) * dimScale));
+                byte bb = (byte)Math.Min(255, (int)Math.Round((b.B + (b.CoreB - b.B) * litFactor) * dimScale));
+                double bodyAlpha = 0.22 + 0.74 * litFactor;
+                DrawMaskedGlow(targetPixels, coreMask, b.X, b.Y, br, bg, bb, bodyAlpha);
+
+                if (litFactor > 0.15)
+                {
+                    int sx = (int)Math.Round(b.X);
+                    int sy = (int)Math.Round(b.Y);
+                    if (sx >= 0 && sx < width && sy >= 0 && sy < height)
+                    {
+                        int specA = (int)Math.Round(220.0 * litFactor);
+                        int spec = PixelUtil.PackPremultiplied(specA, 255, 252, 242);
+                        int idx = sy * width + sx;
+                        targetPixels[idx] = PixelUtil.BlendPixelOver(targetPixels[idx], spec);
+                    }
                 }
             }
         }
@@ -1662,6 +1721,7 @@ namespace TaskbarSnow
             bool showFrost,
             bool showTaskbarGarland,
             int garlandStyle,
+            int garlandAnimation,
             bool shouldBeVisible,
             double elapsed)
         {
@@ -1682,14 +1742,14 @@ namespace TaskbarSnow
 
             if (boundsChanged || !hasRenderedFirstFrame)
             {
-                RenderFrame(0.016, showSnow, showFrost, showTaskbarGarland, elapsed);
+                RenderFrame(0.016, showSnow, showFrost, showTaskbarGarland, garlandAnimation, elapsed);
                 hasRenderedFirstFrame = true;
             }
 
             CommitVisibilityAndPosition(boundsChanged);
         }
 
-        public void RenderFrame(double dt, bool showSnow, bool showFrost, bool showTaskbarGarland, double elapsed)
+        public void RenderFrame(double dt, bool showSnow, bool showFrost, bool showTaskbarGarland, int garlandAnimation, double elapsed)
         {
             if (showSnow)
             {
@@ -1702,7 +1762,7 @@ namespace TaskbarSnow
 
             if (showTaskbarGarland)
             {
-                taskbarGarland.DrawOnto(snowRenderer.FramePixels, snowRenderer.Width, snowRenderer.Height, elapsed);
+                taskbarGarland.DrawOnto(snowRenderer.FramePixels, snowRenderer.Width, snowRenderer.Height, elapsed, garlandAnimation);
             }
 
             PresentPixels(snowRenderer.FramePixels);
@@ -1724,7 +1784,7 @@ namespace TaskbarSnow
             garlandRenderer = new GarlandRenderer(seed);
         }
 
-        public void Configure(Rectangle bounds, int garlandStyle, double scale, bool shouldBeVisible, double elapsed)
+        public void Configure(Rectangle bounds, int garlandStyle, int garlandAnimation, double scale, bool shouldBeVisible, double elapsed)
         {
             bool boundsChanged;
             if (!SyncWindowBounds(bounds, shouldBeVisible, out boundsChanged))
@@ -1743,14 +1803,14 @@ namespace TaskbarSnow
 
             if (boundsChanged || !hasRenderedFirstFrame)
             {
-                RenderFrame(elapsed);
+                RenderFrame(garlandAnimation, elapsed);
                 hasRenderedFirstFrame = true;
             }
 
             CommitVisibilityAndPosition(boundsChanged);
         }
 
-        public void RenderFrame(double elapsed)
+        public void RenderFrame(int garlandAnimation, double elapsed)
         {
             if (framePixels == null || frameWidth <= 0 || frameHeight <= 0)
             {
@@ -1758,7 +1818,7 @@ namespace TaskbarSnow
             }
 
             Array.Clear(framePixels, 0, framePixels.Length);
-            garlandRenderer.DrawOnto(framePixels, frameWidth, frameHeight, elapsed);
+            garlandRenderer.DrawOnto(framePixels, frameWidth, frameHeight, elapsed, garlandAnimation);
             PresentPixels(framePixels);
         }
     }
@@ -1788,6 +1848,11 @@ namespace TaskbarSnow
         private readonly ToolStripMenuItem itemGarlandFrame;
         private readonly ToolStripMenuItem itemStyleWarm;
         private readonly ToolStripMenuItem itemStyleMulti;
+        private readonly ToolStripMenuItem itemAnimSmooth;
+        private readonly ToolStripMenuItem itemAnimBlink;
+        private readonly ToolStripMenuItem itemAnimChase;
+        private readonly ToolStripMenuItem itemAnimSparkle;
+        private readonly ToolStripMenuItem itemAnimStatic;
         private readonly ToolStripMenuItem itemAutostart;
 
         private double totalElapsed;
@@ -1854,6 +1919,23 @@ namespace TaskbarSnow
             itemGarlandStyle.DropDownItems.Add(itemStyleWarm);
             itemGarlandStyle.DropDownItems.Add(itemStyleMulti);
 
+            ToolStripMenuItem itemGarlandAnim = new ToolStripMenuItem("Анимация гирлянды");
+            itemAnimSmooth = new ToolStripMenuItem("Плавное переливание");
+            itemAnimSmooth.Click += new EventHandler(OnSelectAnimSmooth);
+            itemAnimBlink = new ToolStripMenuItem("Мигание (через одну)");
+            itemAnimBlink.Click += new EventHandler(OnSelectAnimBlink);
+            itemAnimChase = new ToolStripMenuItem("Бегущие огни");
+            itemAnimChase.Click += new EventHandler(OnSelectAnimChase);
+            itemAnimSparkle = new ToolStripMenuItem("Искрящееся мерцание");
+            itemAnimSparkle.Click += new EventHandler(OnSelectAnimSparkle);
+            itemAnimStatic = new ToolStripMenuItem("Постоянный свет");
+            itemAnimStatic.Click += new EventHandler(OnSelectAnimStatic);
+            itemGarlandAnim.DropDownItems.Add(itemAnimSmooth);
+            itemGarlandAnim.DropDownItems.Add(itemAnimBlink);
+            itemGarlandAnim.DropDownItems.Add(itemAnimChase);
+            itemGarlandAnim.DropDownItems.Add(itemAnimSparkle);
+            itemGarlandAnim.DropDownItems.Add(itemAnimStatic);
+
             itemAutostart = new ToolStripMenuItem("Автозапуск с Windows");
             itemAutostart.CheckOnClick = true;
             itemAutostart.Click += new EventHandler(OnToggleAutostart);
@@ -1869,6 +1951,7 @@ namespace TaskbarSnow
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(itemGarland);
             menu.Items.Add(itemGarlandStyle);
+            menu.Items.Add(itemGarlandAnim);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(itemAutostart);
             menu.Items.Add(new ToolStripSeparator());
@@ -1911,6 +1994,11 @@ namespace TaskbarSnow
             itemGarlandFrame.Checked = (settings.GarlandMode == 3);
             itemStyleWarm.Checked = (settings.GarlandStyle == 0);
             itemStyleMulti.Checked = (settings.GarlandStyle == 1);
+            itemAnimSmooth.Checked = (settings.GarlandAnimation == 0);
+            itemAnimBlink.Checked = (settings.GarlandAnimation == 1);
+            itemAnimChase.Checked = (settings.GarlandAnimation == 2);
+            itemAnimSparkle.Checked = (settings.GarlandAnimation == 3);
+            itemAnimStatic.Checked = (settings.GarlandAnimation == 4);
             itemAutostart.Checked = AppSettings.IsAutostartEnabled();
         }
 
@@ -2028,6 +2116,39 @@ namespace TaskbarSnow
             RenderAllOnce();
         }
 
+        private void OnSelectAnimSmooth(object sender, EventArgs e)
+        {
+            SetGarlandAnimation(0);
+        }
+
+        private void OnSelectAnimBlink(object sender, EventArgs e)
+        {
+            SetGarlandAnimation(1);
+        }
+
+        private void OnSelectAnimChase(object sender, EventArgs e)
+        {
+            SetGarlandAnimation(2);
+        }
+
+        private void OnSelectAnimSparkle(object sender, EventArgs e)
+        {
+            SetGarlandAnimation(3);
+        }
+
+        private void OnSelectAnimStatic(object sender, EventArgs e)
+        {
+            SetGarlandAnimation(4);
+        }
+
+        private void SetGarlandAnimation(int mode)
+        {
+            settings.GarlandAnimation = mode;
+            settings.Save();
+            RefreshMenuChecks();
+            RenderAllOnce();
+        }
+
         private void OnToggleAutostart(object sender, EventArgs e)
         {
             AppSettings.SetAutostart(itemAutostart.Checked);
@@ -2057,7 +2178,7 @@ namespace TaskbarSnow
             {
                 if (kv.Value.Visible)
                 {
-                    kv.Value.RenderFrame(dt, settings.Enabled, settings.ShowFrost, showTaskbarGarland, totalElapsed);
+                    kv.Value.RenderFrame(dt, settings.Enabled, settings.ShowFrost, showTaskbarGarland, settings.GarlandAnimation, totalElapsed);
                 }
             }
 
@@ -2070,7 +2191,7 @@ namespace TaskbarSnow
                     {
                         if (edges[i] != null && edges[i].Visible)
                         {
-                            edges[i].RenderFrame(totalElapsed);
+                            edges[i].RenderFrame(settings.GarlandAnimation, totalElapsed);
                         }
                     }
                 }
@@ -2084,7 +2205,7 @@ namespace TaskbarSnow
             {
                 if (kv.Value.Visible)
                 {
-                    kv.Value.RenderFrame(0.016, settings.Enabled, settings.ShowFrost, showTaskbarGarland, totalElapsed);
+                    kv.Value.RenderFrame(0.016, settings.Enabled, settings.ShowFrost, showTaskbarGarland, settings.GarlandAnimation, totalElapsed);
                 }
             }
 
@@ -2097,7 +2218,7 @@ namespace TaskbarSnow
                     {
                         if (edges[i] != null && edges[i].Visible)
                         {
-                            edges[i].RenderFrame(totalElapsed);
+                            edges[i].RenderFrame(settings.GarlandAnimation, totalElapsed);
                         }
                     }
                 }
@@ -2241,6 +2362,7 @@ namespace TaskbarSnow
                     settings.ShowFrost,
                     showTaskbarGarland,
                     settings.GarlandStyle,
+                    settings.GarlandAnimation,
                     shouldShow,
                     totalElapsed);
 
@@ -2355,10 +2477,10 @@ namespace TaskbarSnow
                 Rectangle leftRect = new Rectangle(mon.Left, mon.Top + strip, strip, Math.Max(0, mon.Height - strip * 2));
                 Rectangle rightRect = new Rectangle(mon.Right - strip, mon.Top + strip, strip, Math.Max(0, mon.Height - strip * 2));
 
-                edges[0].Configure(topRect, settings.GarlandStyle, scale, visibleOnMon, totalElapsed);
-                edges[1].Configure(botRect, settings.GarlandStyle, scale, showFrame && visibleOnMon, totalElapsed);
-                edges[2].Configure(leftRect, settings.GarlandStyle, scale, showFrame && visibleOnMon, totalElapsed);
-                edges[3].Configure(rightRect, settings.GarlandStyle, scale, showFrame && visibleOnMon, totalElapsed);
+                edges[0].Configure(topRect, settings.GarlandStyle, settings.GarlandAnimation, scale, visibleOnMon, totalElapsed);
+                edges[1].Configure(botRect, settings.GarlandStyle, settings.GarlandAnimation, scale, showFrame && visibleOnMon, totalElapsed);
+                edges[2].Configure(leftRect, settings.GarlandStyle, settings.GarlandAnimation, scale, showFrame && visibleOnMon, totalElapsed);
+                edges[3].Configure(rightRect, settings.GarlandStyle, settings.GarlandAnimation, scale, showFrame && visibleOnMon, totalElapsed);
 
                 if (showFrame && visibleOnMon && matchingTrayHwnd != IntPtr.Zero)
                 {
@@ -2638,13 +2760,13 @@ namespace TaskbarSnow
             tbWarm.Configure(w, h, GarlandEdge.Top, true, 0, 1.0, 0);
             int[] warmTaskbarPx = new int[w * h];
             Buffer.BlockCopy(snowOnly, 0, warmTaskbarPx, 0, warmTaskbarPx.Length * 4);
-            tbWarm.DrawOnto(warmTaskbarPx, w, h, 1.2);
+            tbWarm.DrawOnto(warmTaskbarPx, w, h, 0.25, 1);
 
             GarlandRenderer tbMulti = new GarlandRenderer(88);
             tbMulti.Configure(w, h, GarlandEdge.Top, true, 1, 1.0, 0);
             int[] multiTaskbarPx = new int[w * h];
             Buffer.BlockCopy(snowOnly, 0, multiTaskbarPx, 0, multiTaskbarPx.Length * 4);
-            tbMulti.DrawOnto(multiTaskbarPx, w, h, 1.2);
+            tbMulti.DrawOnto(multiTaskbarPx, w, h, 0.25, 1);
 
             // Сборный preview-taskbar-garland.png (520px ширина в 2x масштабе, сверху тёплая, снизу разноцветная)
             const int sliceW = 520;
@@ -2666,17 +2788,28 @@ namespace TaskbarSnow
             GarlandRenderer topWarm = new GarlandRenderer(101);
             topWarm.Configure(w, strip, GarlandEdge.Top, false, 0, 1.0, 0);
             int[] topWarmPx = new int[w * strip];
-            topWarm.DrawOnto(topWarmPx, w, strip, 0.9);
+            topWarm.DrawOnto(topWarmPx, w, strip, 0.9, 0);
 
             GarlandRenderer topMulti = new GarlandRenderer(102);
             topMulti.Configure(w, strip, GarlandEdge.Top, false, 1, 1.0, 0);
             int[] topMultiPx = new int[w * strip];
-            topMulti.DrawOnto(topMultiPx, w, strip, 0.9);
+            topMulti.DrawOnto(topMultiPx, w, strip, 0.9, 2);
 
             GarlandRenderer leftMulti = new GarlandRenderer(103);
             leftMulti.Configure(strip, 320, GarlandEdge.Left, false, 1, 1.0, 0);
             int[] leftMultiPx = new int[strip * 320];
-            leftMulti.DrawOnto(leftMultiPx, strip, 320, 0.9);
+            leftMulti.DrawOnto(leftMultiPx, strip, 320, 0.9, 3);
+
+            // Проверка реального мигания (режим 1: сравнение кадров в разные моменты фазы)
+            int[] blinkT1 = new int[w * strip];
+            int[] blinkT2 = new int[w * strip];
+            topWarm.DrawOnto(blinkT1, w, strip, 0.15, 1);
+            topWarm.DrawOnto(blinkT2, w, strip, 0.80, 1);
+            int blinkDiff = 0;
+            for (int i = 0; i < blinkT1.Length; i++)
+            {
+                if (blinkT1[i] != blinkT2[i]) blinkDiff++;
+            }
 
             int topWarmGlowing = CountGlowingPixels(topWarmPx);
             int topMultiGlowing = CountGlowingPixels(topMultiPx);
@@ -2704,8 +2837,8 @@ namespace TaskbarSnow
             PixelUtil.SaveCompositePng(scrPreviewPath, scrCombined, scrW, scrH, 0, 0, scrW, scrH, 2, Color.FromArgb(13, 17, 23));
 
             string summary = string.Format(
-                "SelfTest: topMaxAlpha={0}, midSnowPixels={1}, bottomFrostCoverage={2}/{3}, topWarmGlow={4}, topMultiGlow={5}, leftMultiGlow={6}",
-                topMaxAlpha, midNonZero, bottomFrostNonZero, w, topWarmGlowing, topMultiGlowing, leftMultiGlowing);
+                "SelfTest: topMaxAlpha={0}, midSnowPixels={1}, bottomFrostCoverage={2}/{3}, topWarmGlow={4}, topMultiGlow={5}, leftMultiGlow={6}, blinkDiff={7}",
+                topMaxAlpha, midNonZero, bottomFrostNonZero, w, topWarmGlowing, topMultiGlowing, leftMultiGlowing, blinkDiff);
 
             try
             {
@@ -2721,7 +2854,8 @@ namespace TaskbarSnow
                 && (bottomFrostNonZero == w)
                 && (topWarmGlowing > 200)
                 && (topMultiGlowing > 200)
-                && (leftMultiGlowing > 100);
+                && (leftMultiGlowing > 100)
+                && (blinkDiff > 100);
             return ok ? 0 : 1;
         }
 
