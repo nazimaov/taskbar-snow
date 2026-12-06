@@ -1,0 +1,9 @@
+# Локальные настройки и логи запуска
+settings.ini
+status.log
+selftest.log
+preview.png
+
+# Скомпилированный исполняемый файл (собирается через build.ps1)
+TaskbarSnow.exe
+*.pdb
